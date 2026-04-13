@@ -9,13 +9,42 @@ import argparse
 import hashlib
 import json
 import os
+import random
+import string
 import sys
+import threading
+import time
 from getpass import getpass
 from pathlib import Path
 
 
 DATA_FILE = Path.home() / ".password_manager.json"
 MASTER_KEY_SALT = "pm_salt_2026_secure"
+IDLE_TIMEOUT = 30
+last_activity_time = time.time()
+idle_lock = threading.Lock()
+
+
+def generate_password(length: int = 16) -> str:
+    """生成高强度随机密码"""
+    lowercase = string.ascii_lowercase
+    uppercase = string.ascii_uppercase
+    digits = string.digits
+    special = "!@#$%^&*()_+-=[]{}|;:,.?"
+    
+    all_chars = lowercase + uppercase + digits + special
+    
+    password = [
+        random.choice(lowercase),
+        random.choice(uppercase),
+        random.choice(digits),
+        random.choice(special)
+    ]
+    
+    password += [random.choice(all_chars) for _ in range(length - 4)]
+    random.shuffle(password)
+    
+    return "".join(password)
 
 
 def derive_key(password: str) -> str:
@@ -110,7 +139,23 @@ def add_account(master_password: str) -> None:
     
     name = input("账号名称 (如: GitHub): ").strip()
     username = input("用户名/邮箱: ").strip()
-    password = getpass("密码: ").strip()
+    
+    gen_choice = input("是否自动生成密码？(Y/n): ").strip().lower()
+    if gen_choice != "n":
+        try:
+            length = input("密码长度 (默认16): ").strip()
+            length = int(length) if length else 16
+            if length < 8:
+                print("[!] 密码长度至少为8位，已自动调整为16位")
+                length = 16
+            password = generate_password(length)
+            print(f"[✓] 已生成密码: {password}")
+        except ValueError:
+            password = generate_password(16)
+            print(f"[✓] 已生成密码: {password}")
+    else:
+        password = getpass("请输入密码: ").strip()
+    
     url = input("网址 (可选): ").strip()
     note = input("备注 (可选): ").strip()
     
@@ -118,7 +163,6 @@ def add_account(master_password: str) -> None:
         print("[✗] 账号名称、用户名、密码为必填项！")
         return
     
-    import time
     data = load_data(master_password)
     new_id = max([acc["id"] for acc in data["accounts"]], default=0) + 1
     
@@ -229,13 +273,60 @@ def delete_account(master_password: str, account_id: int) -> None:
     print(f"[✓] 账号 '{acc['name']}' 已删除")
 
 
+def export_data(master_password: str, output_path: str = None) -> None:
+    """导出所有数据为JSON文件"""
+    data = load_data(master_password)
+    
+    if not output_path:
+        output_path = f"password_backup_{time.strftime('%Y%m%d_%H%M%S')}.json"
+    
+    export_data = {
+        "export_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "total_accounts": len(data["accounts"]),
+        "accounts": data["accounts"]
+    }
+    
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(export_data, f, ensure_ascii=False, indent=2)
+    
+    print(f"[✓] 数据已成功导出到: {os.path.abspath(output_path)}")
+    print(f"[i] 共导出 {len(data['accounts'])} 条账号记录")
+    print("[!] 注意：导出的文件包含明文密码，请妥善保管！")
+
+
+def idle_monitor_thread() -> None:
+    """空闲监控线程，30秒无操作则自动锁定"""
+    global last_activity_time
+    while True:
+        time.sleep(1)
+        with idle_lock:
+            idle_time = time.time() - last_activity_time
+            if idle_time >= IDLE_TIMEOUT:
+                print("\n\n[!] 检测到30秒无操作，已自动锁定！")
+                print("[i] 请重新运行程序并验证主密码")
+                os._exit(0)
+
+
+def update_activity() -> None:
+    """更新活动时间"""
+    global last_activity_time
+    with idle_lock:
+        last_activity_time = time.time()
+
+
 def interactive_mode(master_password: str) -> None:
     """交互式模式"""
     print("\n[✓] 密码管理器已解锁！进入交互式模式。")
+    print(f"[i] 安全提示：闲置 {IDLE_TIMEOUT} 秒将自动锁定")
     print("[i] 输入 'help' 查看可用命令，输入 'quit' 退出")
+    
+    update_activity()
+    idle_thread = threading.Thread(target=idle_monitor_thread, daemon=True)
+    idle_thread.start()
     
     while True:
         cmd = input("\npm> ").strip().lower()
+        update_activity()
         
         if cmd in ["quit", "exit", "q"]:
             print("[i] 再见！")
@@ -243,15 +334,30 @@ def interactive_mode(master_password: str) -> None:
         elif cmd == "help":
             print("\n可用命令:")
             print("  list    - 列出所有账号")
-            print("  add     - 添加新账号")
+            print("  add     - 添加新账号 (支持自动生成密码)")
             print("  show ID - 查看账号详情 (如: show 1)")
             print("  search 关键词 - 搜索账号 (如: search github)")
             print("  delete ID - 删除账号 (如: delete 1)")
+            print("  export  [路径] - 导出数据为JSON (如: export 或 export backup.json)")
+            print("  genpwd  [长度] - 生成随机密码 (如: genpwd 或 genpwd 20)")
             print("  quit    - 退出程序")
         elif cmd == "list":
             list_accounts(master_password)
         elif cmd == "add":
             add_account(master_password)
+        elif cmd.startswith("genpwd"):
+            parts = cmd.split()
+            length = 16
+            if len(parts) > 1:
+                try:
+                    length = int(parts[1])
+                    if length < 8:
+                        print("[!] 密码长度至少为8位，已自动调整")
+                        length = 16
+                except ValueError:
+                    pass
+            pwd = generate_password(length)
+            print(f"[✓] 已生成 {length} 位密码: {pwd}")
         elif cmd.startswith("show "):
             try:
                 aid = int(cmd.split()[1])
@@ -270,23 +376,28 @@ def interactive_mode(master_password: str) -> None:
                 delete_account(master_password, aid)
             except (ValueError, IndexError):
                 print("[✗] 请输入有效的账号ID，如: delete 1")
+        elif cmd.startswith("export"):
+            parts = cmd.split()
+            output_path = parts[1] if len(parts) > 1 else None
+            export_data(master_password, output_path)
         else:
             print("[!] 未知命令，输入 'help' 查看帮助")
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="本地命令行密码管理器 v1.0",
+        description="本地命令行密码管理器 v1.1",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 使用示例:
   python password_manager.py init              # 首次使用，初始化主密码
   python password_manager.py                   # 进入交互式模式
   python password_manager.py list              # 列出所有账号
-  python password_manager.py add               # 添加新账号
+  python password_manager.py add               # 添加新账号 (支持自动生成密码)
   python password_manager.py show 1            # 查看ID为1的账号详情
   python password_manager.py search github     # 搜索包含github的账号
   python password_manager.py delete 1          # 删除ID为1的账号
+  python password_manager.py export [backup.json]  # 导出所有数据为JSON
         """
     )
     
@@ -304,10 +415,13 @@ def main():
     delete_parser = subparsers.add_parser("delete", help="删除账号")
     delete_parser.add_argument("id", type=int, help="账号ID")
     
+    export_parser = subparsers.add_parser("export", help="导出所有数据为JSON文件")
+    export_parser.add_argument("output", nargs="?", help="输出文件路径 (可选)")
+    
     args = parser.parse_args()
     
     print("="*50)
-    print("      🔐 本地命令行密码管理器 v1.0")
+    print("      🔐 本地命令行密码管理器 v1.1")
     print("="*50)
     
     if args.command == "init":
@@ -353,6 +467,8 @@ def main():
         search_accounts(mp, args.keyword)
     elif args.command == "delete":
         delete_account(mp, args.id)
+    elif args.command == "export":
+        export_data(mp, args.output)
 
 
 if __name__ == "__main__":
