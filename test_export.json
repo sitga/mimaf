@@ -1,0 +1,15 @@
+{
+  "export_time": "2026-04-23 12:27:06",
+  "total_accounts": 1,
+  "accounts": [
+    {
+      "id": 1,
+      "name": "TestGitHub",
+      "username": "test@github.com",
+      "password": "K=FW#7^iNXJ4+Mdx",
+      "url": "https://github.com",
+      "note": "测试账号",
+      "created_at": "2026-04-23 12:27:06"
+    }
+  ]
+}
